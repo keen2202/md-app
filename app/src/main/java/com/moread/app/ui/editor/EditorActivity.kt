@@ -34,6 +34,7 @@ import com.moread.app.editor.EditCommandResult
 import com.moread.app.editor.MarkdownEditCommands
 import com.moread.app.file.DocumentCodecMeta
 import com.moread.app.file.DocumentLoader
+import com.moread.app.file.DocumentSavePolicy
 import com.moread.app.file.DocumentTextCodec
 import com.moread.app.file.DocumentTooLargeException
 import com.moread.app.file.DocumentWriter
@@ -125,11 +126,7 @@ class EditorActivity : AppCompatActivity(), SpanFactory.LinkClickHandler {
                 if (target != null) {
                     persistReadWritePermission(target)
                     val text = editText.text?.toString().orEmpty()
-                    val targetMeta = if (pendingSaveAsUtf8 || meta.uncertain) {
-                        DocumentCodecMeta.DEFAULT_UTF8.copy(newline = meta.newline)
-                    } else {
-                        meta
-                    }
+                    val targetMeta = DocumentSavePolicy.metaForSaveAs(meta, pendingSaveAsUtf8)
                     when (val encoded = DocumentTextCodec.encode(text, targetMeta)) {
                         is EncodeResult.Success -> {
                             if (encoded.bytes.size > EDIT_MAX_BYTES) {
@@ -464,7 +461,7 @@ class EditorActivity : AppCompatActivity(), SpanFactory.LinkClickHandler {
         val text = editText.text?.toString().orEmpty()
 
         if (forceSaveAs || documentUri == null || meta.uncertain) {
-            pendingSaveAsUtf8 = computeSaveAsUtf8(text)
+            pendingSaveAsUtf8 = DocumentSavePolicy.shouldSaveAsUtf8(text, meta)
             if (!ensureSaveAsSizeAllowed(text)) return
             pendingCreateFinish = saveThenFinish
             launchCreateDocument()
@@ -487,36 +484,15 @@ class EditorActivity : AppCompatActivity(), SpanFactory.LinkClickHandler {
     private fun startSaveAs() {
         if (saving || loading) return
         val text = editText.text?.toString().orEmpty()
-        pendingSaveAsUtf8 = computeSaveAsUtf8(text)
+        pendingSaveAsUtf8 = DocumentSavePolicy.shouldSaveAsUtf8(text, meta)
         if (!ensureSaveAsSizeAllowed(text)) return
         pendingCreateFinish = false
         launchCreateDocument()
     }
 
-    /** 当前原文编码若无法表示编辑后的文本，另存为应自动降级为 UTF-8。 */
-    private fun computeSaveAsUtf8(text: String): Boolean {
-        if (meta.uncertain) return true
-        return DocumentTextCodec.encode(text, meta) !is EncodeResult.Success
-    }
-
     /** 「另存为」/新建首次保存前先检查编码后大小，避免选出位置后又因超限留下空文件。 */
     private fun ensureSaveAsSizeAllowed(text: String): Boolean {
-        val candidate = if (pendingSaveAsUtf8 || meta.uncertain) {
-            DocumentCodecMeta.DEFAULT_UTF8.copy(newline = meta.newline)
-        } else {
-            meta
-        }
-        val encoded = DocumentTextCodec.encode(text, candidate)
-        val tooLarge = when (encoded) {
-            is EncodeResult.Success -> encoded.bytes.size > EDIT_MAX_BYTES
-            else -> {
-                val utf8 = DocumentTextCodec.encode(
-                    text,
-                    DocumentCodecMeta.DEFAULT_UTF8.copy(newline = meta.newline),
-                )
-                utf8 is EncodeResult.Success && utf8.bytes.size > EDIT_MAX_BYTES
-            }
-        }
+        val tooLarge = DocumentSavePolicy.exceedsEditLimit(text, meta, pendingSaveAsUtf8)
         if (tooLarge) {
             showEditorLimitDialog()
         }
@@ -610,7 +586,7 @@ class EditorActivity : AppCompatActivity(), SpanFactory.LinkClickHandler {
             .setPositiveButton(R.string.retry) { _, _ -> save() }
             .setNeutralButton(R.string.save_as) { _, _ ->
                 val currentText = editText.text?.toString().orEmpty()
-                pendingSaveAsUtf8 = computeSaveAsUtf8(currentText)
+                pendingSaveAsUtf8 = DocumentSavePolicy.shouldSaveAsUtf8(currentText, meta)
                 pendingCreateFinish = saveThenFinish
                 if (ensureSaveAsSizeAllowed(currentText)) {
                     launchCreateDocument()
